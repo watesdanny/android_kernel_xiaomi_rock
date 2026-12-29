@@ -1,0 +1,232 @@
+name: Build Rock Kernel (SukiSU + KPM + SUSFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_sukisu:
+        description: "Build with SukiSU"
+        type: boolean
+        required: true
+        default: true
+      sukisu_ref:
+        description: "SukiSU branch, tag, or commit (default is a pinned builtin revision)"
+        type: string
+        required: true
+        default: "c776d8abddc2e67a4cfed5f2b6acff0f6869ada1"
+      use_kpm:
+        description: "Enable KPM and patch the resulting kernel Image"
+        type: boolean
+        required: true
+        default: true
+      use_susfs:
+        description: "Apply SUSFS kernel patches and config"
+        type: boolean
+        required: true
+        default: true
+      susfs_ref:
+        description: "SUSFS branch, tag, or commit (default is a pinned Android 16 / 6.12 revision)"
+        type: string
+        required: true
+        default: "14492f40993cdca3264685c8358dadfbe920626a"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rock-sukisu-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Rock 6.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      USE_SUKISU: ${{ inputs.use_sukisu }}
+      SUKISU_REF: ${{ inputs.sukisu_ref }}
+      USE_KPM: ${{ inputs.use_kpm }}
+      USE_SUSFS: ${{ inputs.use_susfs }}
+      SUSFS_REF: ${{ inputs.susfs_ref }}
+    steps:
+      - name: Check out kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate workflow inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SUKISU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+            || { echo "::error::sukisu_ref contains unsupported characters"; exit 1; }
+          [[ "$SUSFS_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+            || { echo "::error::susfs_ref contains unsupported characters"; exit 1; }
+          if [[ "$USE_KPM" == true && "$USE_SUKISU" != true ]]; then
+            echo "::error::KPM requires SukiSU"
+            exit 1
+          fi
+          if [[ "$USE_SUSFS" == true && "$USE_SUKISU" != true ]]; then
+            echo "::error::SUSFS requires SukiSU"
+            exit 1
+          fi
+
+      - name: Prepare runner and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+            /usr/local/lib/node_modules /usr/local/aws-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc binutils bison cpio curl flex git \
+            libelf-dev libssl-dev patch python3 rsync tar unzip zip zlib1g-dev zstd
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo \
+            -o /usr/local/bin/repo
+          sudo chmod a+rx /usr/local/bin/repo
+
+          AVAILABLE_GB="$(df -BG --output=avail "$RUNNER_TEMP" | tail -1 | tr -dc '0-9')"
+          if [[ "$AVAILABLE_GB" -lt 12 ]]; then
+            echo "::error::Only ${AVAILABLE_GB}G available before swap setup; at least 12G is required"
+            exit 1
+          fi
+          SWAP_PATH="$RUNNER_TEMP/rock-kernel.swap"
+          echo "KERNEL_SWAP_PATH=$SWAP_PATH" >> "$GITHUB_ENV"
+          sudo fallocate -l 4G "$SWAP_PATH"
+          sudo chmod 600 "$SWAP_PATH"
+          sudo mkswap -q "$SWAP_PATH"
+          sudo swapon "$SWAP_PATH"
+          df -h / "$RUNNER_TEMP"
+          free -h
+
+      - name: Restore Bazel cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel-disk
+            ~/.cache/bazel-repo
+          key: kleaf-rock-sukisu-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            kleaf-rock-sukisu-${{ github.sha }}-
+            kleaf-rock-sukisu-
+
+      - name: Sync Kleaf manifest and MediaTek modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          KLEAF_WS="$RUNNER_TEMP/kernel-kleaf"
+          mkdir -p "$KLEAF_WS/.repo/local_manifests"
+          cd "$KLEAF_WS"
+
+          git config --global user.name "rock-ci"
+          git config --global user.email "rock-ci@users.noreply.github.com"
+          git config --global color.ui false
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
+
+          repo init --depth=1 \
+            -u https://android.googlesource.com/kernel/manifest \
+            -b common-android16-6.12
+
+          cat > .repo/local_manifests/rock.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remote name="asmodeus" fetch="https://github.com/Asmodeus7999/" />
+            <remove-project name="kernel/common" />
+            <remove-project name="kernel/common-modules/wonder" />
+            <remove-project name="kernel/common-modules/trusty" />
+            <remove-project name="platform/external/virtio-media" />
+            <remove-project name="kernel/common-modules/virtual-device" />
+            <remove-project name="platform/external/ltp" />
+            <remove-project name="platform/bootable/libbootloader" />
+            <remove-project name="platform/bootable/recovery" />
+            <remove-project name="platform/external/arm-trusted-firmware" />
+            <remove-project name="platform/external/avb" />
+            <remove-project name="platform/external/boringssl" />
+            <remove-project name="platform/external/compiler-rt" />
+            <remove-project name="platform/external/dtc" />
+            <remove-project name="platform/system/libufdt" />
+            <remove-project name="platform/external/open-dice" />
+            <remove-project name="platform/external/elfutils" />
+            <remove-project name="platform/external/googletest" />
+            <remove-project name="platform/external/rust/android-crates-io" />
+            <remove-project name="platform/external/rust/crates/smoltcp" />
+            <remove-project name="platform/external/rust/crates/zune-inflate" />
+            <remove-project name="platform/prebuilts/fuchsia_sdk" />
+            <remove-project name="platform/system/core" />
+            <project path="vendor/mediatek/kernel_modules"
+                     name="MTK_kernel_modules"
+                     remote="asmodeus"
+                     revision="6.12" />
+          </manifest>
+          XML
+
+          for attempt in 1 2 3 4; do
+            if repo sync --verbose -c --no-tags --no-clone-bundle --optimized-fetch \
+              --prune --fail-fast --jobs-network=8 --jobs-checkout="$(nproc)"; then
+              break
+            fi
+            if [[ "$attempt" -eq 4 ]]; then
+              echo "::error::repo sync failed after four attempts"
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+
+          mkdir -p "$KLEAF_WS/common"
+          rsync -a --delete --exclude=.git/ --exclude=out/ \
+            "$GITHUB_WORKSPACE/" "$KLEAF_WS/common/"
+          echo "KLEAF_WS=$KLEAF_WS" >> "$GITHUB_ENV"
+          df -h /
+
+      - name: Build SukiSU kernel and package outputs
+        shell: bash
+        env:
+          OUT: ${{ github.workspace }}/out
+          WORK: ${{ runner.temp }}/sukisu-work
+        run: bash scripts/ci/build_sukisu_rock.sh
+
+      - name: Remove temporary build swap
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${KERNEL_SWAP_PATH:-}" && -f "$KERNEL_SWAP_PATH" ]]; then
+            sudo swapoff "$KERNEL_SWAP_PATH" || echo "::warning::Could not disable temporary swap"
+            sudo rm -f "$KERNEL_SWAP_PATH"
+          fi
+
+      - name: Prune Bazel cache
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          CACHE_DIR="$HOME/.cache/bazel-disk"
+          MAX_KB=$((3500 * 1024))
+          if [[ -d "$CACHE_DIR" ]]; then
+            CUR_KB="$(du -sk "$CACHE_DIR" | awk '{print $1}')"
+            if [[ "$CUR_KB" -gt "$MAX_KB" ]]; then
+              while read -r _ KB FILE; do
+                rm -f -- "$FILE"
+                CUR_KB=$((CUR_KB - KB))
+                [[ "$CUR_KB" -le "$MAX_KB" ]] && break
+              done < <(find "$CACHE_DIR" -type f -printf '%A@ %k %p\n' | sort -n)
+            fi
+          fi
+
+      - name: Upload kernel build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rock-sukisu-kernel-${{ github.sha }}
+          path: |
+            out/rock-sukisu-dist.tar.gz
+            out/Image
+            out/Image.gz
+            out/rock.dtb
+            out/mt6789.dtb
+            out/modules_staging_dir.tar.gz
+            out/rock_resolved.config
+            out/build-info.txt
+            out/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 30
