@@ -9,10 +9,10 @@ on:
         required: true
         default: true
       sukisu_ref:
-        description: "SukiSU branch, tag, or commit (default is a pinned builtin revision)"
+        description: "SukiSU branch, tag, or commit (default: latest main)"
         type: string
         required: true
-        default: "c776d8abddc2e67a4cfed5f2b6acff0f6869ada1"
+        default: "main"
       use_kpm:
         description: "Enable KPM and patch the resulting kernel Image"
         type: boolean
