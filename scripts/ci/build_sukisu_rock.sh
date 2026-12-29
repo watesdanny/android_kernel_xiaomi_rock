@@ -9,7 +9,7 @@ WORK="${WORK:?WORK must point to a temporary work directory}"
 USE_SUKISU="${USE_SUKISU:-true}"
 USE_KPM="${USE_KPM:-true}"
 USE_SUSFS="${USE_SUSFS:-true}"
-SUKISU_REF="${SUKISU_REF:-main}"
+SUKISU_REF="${SUKISU_REF:-builtin}"
 SUSFS_REF="${SUSFS_REF:-14492f40993cdca3264685c8358dadfbe920626a}"
 
 SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
