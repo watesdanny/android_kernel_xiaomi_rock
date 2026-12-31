@@ -28,6 +28,16 @@ on:
         type: string
         required: true
         default: "14492f40993cdca3264685c8358dadfbe920626a"
+      custom_manager_name:
+        description: "Custom SukiSU Manager display name"
+        type: string
+        required: true
+        default: "SukiSU Nova"
+      custom_manager_package_name:
+        description: "Custom Manager package name (blank generates a random ID)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -37,8 +47,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  manager:
+    name: Build custom SukiSU Manager APK
+    if: ${{ inputs.use_sukisu }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      package_name: ${{ steps.build_manager.outputs.package_name }}
+      cert_size: ${{ steps.build_manager.outputs.cert_size }}
+      cert_hash: ${{ steps.build_manager.outputs.cert_hash }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: >-
+            platform-tools
+            platforms;android-37.2
+            build-tools;37.0.0
+            ndk;30.0.16248370
+            cmake;3.22.1
+
+      - name: Build custom Manager APK
+        id: build_manager
+        env:
+          WORK: ${{ runner.temp }}/sukisu-manager
+          OUT: ${{ github.workspace }}/out
+          CUSTOM_MANAGER_NAME: ${{ inputs.custom_manager_name }}
+          CUSTOM_MANAGER_PACKAGE_NAME: ${{ inputs.custom_manager_package_name }}
+        run: bash scripts/ci/build_custom_sukisu_manager.sh
+
+      - name: Upload custom Manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sukisu-custom-manager
+          path: out/3-MANAGER-CUSTOM_*.apk
+          if-no-files-found: error
+          retention-days: 30
+
   build:
     name: Build Rock 6.12
+    needs: manager
+    if: ${{ !cancelled() && (needs.manager.result == 'success' || needs.manager.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -47,6 +109,10 @@ jobs:
       USE_KPM: ${{ inputs.use_kpm }}
       USE_SUSFS: ${{ inputs.use_susfs }}
       SUSFS_REF: ${{ inputs.susfs_ref }}
+      CUSTOM_MANAGER_PACKAGE_NAME: ${{ needs.manager.outputs.package_name }}
+      CUSTOM_MANAGER_NAME: ${{ inputs.custom_manager_name }}
+      CUSTOM_MANAGER_CERT_SIZE: ${{ needs.manager.outputs.cert_size }}
+      CUSTOM_MANAGER_CERT_HASH: ${{ needs.manager.outputs.cert_hash }}
     steps:
       - name: Check out kernel source
         uses: actions/checkout@v4
@@ -80,7 +146,7 @@ jobs:
             /usr/local/lib/node_modules /usr/local/aws-cli
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc binutils bison cpio curl flex git \
-            libelf-dev libssl-dev patch python3 rsync tar unzip zip zlib1g-dev zstd
+            erofs-utils kmod libelf-dev libssl-dev patch python3 rsync tar unzip zip zlib1g-dev zstd
           sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo \
             -o /usr/local/bin/repo
           sudo chmod a+rx /usr/local/bin/repo
@@ -185,6 +251,30 @@ jobs:
           OUT: ${{ github.workspace }}/out
           WORK: ${{ runner.temp }}/sukisu-work
         run: bash scripts/ci/build_sukisu_rock.sh
+
+      - name: Package flashable kernel ZIP
+        if: ${{ inputs.use_sukisu }}
+        shell: bash
+        env:
+          BASE_FLASH_ZIP_SHA256: 1033e7c401389be74ca5595b153c99691ceffdb624f3b38932207d13151fc326
+          BASE_FLASH_ZIP_URL: https://github.com/Asmodeus7999/android_kernel_xiaomi_rock/releases/download/0.0.1/RUST-UndergroundKernel-KSUNext-6.12.123.zip
+        run: |
+          set -euo pipefail
+          BASE_ZIP="$RUNNER_TEMP/rock-base-flash.zip"
+          curl --retry 3 --retry-delay 3 -fsSL "$BASE_FLASH_ZIP_URL" -o "$BASE_ZIP"
+          printf '%s  %s\n' "$BASE_FLASH_ZIP_SHA256" "$BASE_ZIP" \
+            | sha256sum --check --status
+          python3 scripts/ci/pack_sukisu_rock_zip.py \
+            out "$BASE_ZIP" "$RUNNER_TEMP/Rock-SukiSU-6.12.123-rock-${GITHUB_RUN_ID}.zip"
+
+      - name: Upload flashable kernel ZIP
+        if: ${{ success() && inputs.use_sukisu }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flashable-kernel-rock-${{ github.run_id }}
+          path: ${{ runner.temp }}/Rock-SukiSU-6.12.123-rock-${{ github.run_id }}.zip
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Remove temporary build swap
         if: always()

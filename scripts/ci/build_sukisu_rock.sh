@@ -11,6 +11,10 @@ USE_KPM="${USE_KPM:-true}"
 USE_SUSFS="${USE_SUSFS:-true}"
 SUKISU_REF="${SUKISU_REF:-builtin}"
 SUSFS_REF="${SUSFS_REF:-14492f40993cdca3264685c8358dadfbe920626a}"
+CUSTOM_MANAGER_PACKAGE_NAME="${CUSTOM_MANAGER_PACKAGE_NAME:-}"
+CUSTOM_MANAGER_NAME="${CUSTOM_MANAGER_NAME:-SukiSU Nova}"
+CUSTOM_MANAGER_CERT_SIZE="${CUSTOM_MANAGER_CERT_SIZE:-}"
+CUSTOM_MANAGER_CERT_HASH="${CUSTOM_MANAGER_CERT_HASH:-}"
 
 SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
 SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
@@ -37,6 +41,16 @@ done
   || fail "Invalid SUKISU_REF"
 [[ "$SUSFS_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
   || fail "Invalid SUSFS_REF"
+if [[ "$USE_SUKISU" == true && ( -n "$CUSTOM_MANAGER_PACKAGE_NAME" \
+  || -n "$CUSTOM_MANAGER_CERT_SIZE" || -n "$CUSTOM_MANAGER_CERT_HASH" ) ]]; then
+  [[ "$CUSTOM_MANAGER_PACKAGE_NAME" =~ ^([a-z][a-z0-9]*\.){2,}[a-z][a-z0-9]*$ ]] \
+    || fail "Invalid CUSTOM_MANAGER_PACKAGE_NAME"
+  (( ${#CUSTOM_MANAGER_PACKAGE_NAME} <= 120 )) \
+    || fail "CUSTOM_MANAGER_PACKAGE_NAME cannot exceed 120 characters"
+  [[ "$CUSTOM_MANAGER_CERT_SIZE" =~ ^[0-9]+$ \
+    && "$CUSTOM_MANAGER_CERT_HASH" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "Custom manager signing certificate metadata is missing or invalid"
+fi
 [[ -d "$COMMON_DIR" && -x "$KLEAF_WS/tools/bazel" ]] \
   || fail "Kleaf workspace is incomplete: $KLEAF_WS"
 [[ -f "$FRAGMENT" ]] || fail "rock_612.fragment not found"
@@ -71,6 +85,37 @@ if [[ "$USE_SUKISU" == true ]]; then
   rm -rf -- "$KSU_DIR"
   cp -aL "$SUKISU_SRC/kernel" "$KSU_DIR"
   rm -rf -- "$KSU_DIR/.git" "$KSU_DIR/BUILD.bazel" "$KSU_DIR/WORKSPACE"
+
+  if [[ -n "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
+    python3 - "$KSU_DIR/kbuild-config/manager.mk" "$CUSTOM_MANAGER_PACKAGE_NAME" \
+      "$CUSTOM_MANAGER_CERT_SIZE" "$CUSTOM_MANAGER_CERT_HASH" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+manager_config = Path(sys.argv[1])
+package, cert_size, cert_hash = sys.argv[2:]
+if not manager_config.is_file():
+    raise SystemExit(f"Custom Manager is unsupported by this SukiSU ref: {manager_config} is missing")
+text = manager_config.read_text(encoding="utf-8")
+for key, value in {
+    "KSU_PACKAGE_NAME": package,
+    "KSU_EXPECTED_SIZE": cert_size,
+    "KSU_EXPECTED_HASH": cert_hash,
+}.items():
+    text, count = re.subn(
+        rf"^{key}\s*:=.*$",
+        f"{key} := {value}",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise SystemExit(f"Cannot set {key} in {manager_config}")
+manager_config.write_text(text, encoding="utf-8")
+print(f"Custom Manager kernel identity: {package}, certificate SHA256={cert_hash}")
+PY
+  fi
 
   grep -Fqx 'obj-$(CONFIG_KSU) += kernelsu/' "$COMMON_DIR/drivers/Makefile" \
     || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$COMMON_DIR/drivers/Makefile"
@@ -341,6 +386,12 @@ PY
   printf 'SukiSU enabled: %s\n' "$USE_SUKISU"
   printf 'SukiSU ref: %s\n' "$SUKISU_REF"
   printf 'SukiSU commit: %s\n' "$SUKISU_COMMIT"
+  if [[ -n "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
+    printf 'Custom manager package: %s\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
+    printf 'Custom manager display name: %s\n' "$CUSTOM_MANAGER_NAME"
+    printf 'Custom manager certificate size: %s\n' "$CUSTOM_MANAGER_CERT_SIZE"
+    printf 'Custom manager certificate SHA256: %s\n' "$CUSTOM_MANAGER_CERT_HASH"
+  fi
   printf 'KPM enabled: %s\n' "$USE_KPM"
   printf 'KPM status: %s\n' "$KPM_STATUS"
   printf 'KPM SDK: %s\n' "$KPM_SDK_VERSION"
