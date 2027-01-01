@@ -503,24 +503,7 @@ def replace_vendor_boot_modules(build_out, package_dir, work_dir):
 
 
 def write_package_info(build_out, package_dir, base_zip):
-    build_info = build_out / "build-info.txt"
-    metadata = {}
-    if build_info.is_file():
-        for line in build_info.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition(": ")
-            if separator:
-                metadata[key] = value
-    implementation = metadata.get("Root implementation", "sukisu")
-    if implementation not in ("sukisu", "finasu"):
-        fail(f"unsupported root implementation in build-info.txt: {implementation}")
-    display_name = "FinaSU" if implementation == "finasu" else "SukiSU"
-    extra = (
-        "The KPatch-Next module is included and is installed by the AnyKernel script "
-        "when KSUD is available.\n"
-        if implementation == "finasu" and metadata.get("KPM enabled") == "true"
-        else ""
-    )
-    install = f"""Rock {display_name} KPM SUSFS kernel package
+    install = """Rock SukiSU KPM SUSFS kernel package
 Kernel: 6.12.123-UndergroundKernel
 Target: POCO M5 / Redmi 11 Prime 4G, device codename rock, MT6789.
 
@@ -530,7 +513,6 @@ vendor partition can leave incompatible modules installed. Back up these
 partitions and keep matching recovery/firmware available before installation.
 Do not use this package on stone or any other device.
 
-{extra}
 Image.gz and vendor_boot modules come from the current build artifact.
 vendor_dlkm modules are refreshed from the complete kernel distribution;
 required dependency modules are included and depmod metadata is regenerated.
@@ -541,6 +523,7 @@ reference vendor_dlkm payloads; its device test does not validate this package.
 See BUILD-INFO.txt for the exact build and packaging provenance.
 """
     (package_dir / "INSTALL.txt").write_text(install, encoding="utf-8")
+    build_info = build_out / "build-info.txt"
     if build_info.is_file():
         lines = [
             f"Base flash ZIP: {base_zip.name}",
@@ -557,51 +540,6 @@ See BUILD-INFO.txt for the exact build and packaging provenance.
             "- New kernel and module payloads require device testing; this package has not been boot-verified.",
         ]
         (package_dir / "BUILD-INFO.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def add_finasu_kpn_payload(build_out, package_dir):
-    build_info = build_out / "build-info.txt"
-    if not build_info.is_file():
-        return
-    metadata = {}
-    for line in build_info.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition(": ")
-        if separator:
-            metadata[key] = value
-    if metadata.get("Root implementation") != "finasu" or metadata.get("KPM enabled") != "true":
-        return
-
-    source = build_out / "kpn.zip"
-    if not source.is_file() or source.stat().st_size == 0:
-        fail("FinaSU KPM build is missing kpn.zip")
-    expected = metadata.get("KPM module SHA256", "")
-    actual = hashlib.sha256(source.read_bytes()).hexdigest()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected) or actual != expected:
-        fail("FinaSU KPM module checksum does not match build-info.txt")
-    shutil.copy2(source, package_dir / "kpn.zip")
-
-    installer = package_dir / "anykernel.sh"
-    if not installer.is_file():
-        fail("fixed flash ZIP is missing anykernel.sh required for KPN installation")
-    text = installer.read_text(encoding="utf-8")
-    marker = 'ui_print "- Done!";'
-    if text.count(marker) != 1 or "KPatch-Next module" in text:
-        fail("cannot safely add the FinaSU KPN installation step to anykernel.sh")
-    snippet = """if [ -f "$AKHOME/kpn.zip" ]; then
-  if [ -f /data/adb/ksud ]; then
-    ui_print "- Installing KPatch-Next module...";
-    if /data/adb/ksud module install "$AKHOME/kpn.zip"; then
-      ui_print "- KPatch-Next module installed.";
-    else
-      ui_print "! KPatch-Next module installation failed; install kpn.zip manually.";
-    fi
-  else
-    ui_print "! KSUD not found; install kpn.zip manually.";
-  fi
-fi
-
-"""
-    installer.write_text(text.replace(marker, snippet + marker), encoding="utf-8")
 
 
 def create_checksums(package_dir):
@@ -643,7 +581,7 @@ def create_zip(package_dir, output_zip):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build a flashable Rock kernel ZIP from a kernel build and a fixed AnyKernel ZIP."
+        description="Build a flashable SukiSU ZIP from a kernel build and a fixed AnyKernel ZIP."
     )
     parser.add_argument("build_out", type=Path, help="directory with Image.gz and build archives")
     parser.add_argument("fixed_flash_zip", type=Path, help="known-good flashable ZIP used as the base")
@@ -678,7 +616,6 @@ def main():
         package_dir.mkdir()
         extract_base_zip(base_zip, package_dir)
         shutil.copy2(build_out / "Image.gz", package_dir / "Image.gz")
-        add_finasu_kpn_payload(build_out, package_dir)
         replace_vendor_boot_modules(build_out, package_dir, work_dir)
         rebuild_vendor_dlkm(build_out, package_dir, work_dir)
         write_package_info(build_out, package_dir, base_zip)
