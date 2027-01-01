@@ -8,6 +8,9 @@ MANAGER_CI_API="${MANAGER_CI_API:-https://git.nya.shirkneko.top:20003/api/v1/rep
 MANAGER_CI_FALLBACK_API="${MANAGER_CI_FALLBACK_API:-https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci}"
 CUSTOM_MANAGER_PACKAGE_NAME="${CUSTOM_MANAGER_PACKAGE_NAME:-}"
 CUSTOM_MANAGER_NAME="${CUSTOM_MANAGER_NAME:-SukiSU Nova}"
+OFFICIAL_MANAGER_PACKAGE_NAME="com.sukisu.nova"
+OFFICIAL_MANAGER_CERT_SIZE=860
+OFFICIAL_MANAGER_CERT_HASH="947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"
 
 fail() {
   echo "error: $*" >&2
@@ -34,6 +37,8 @@ PY
 fi
 [[ "$CUSTOM_MANAGER_PACKAGE_NAME" =~ ^([a-z][a-z0-9]*\.){2,}[a-z][a-z0-9]*$ ]] \
   || fail "Invalid Android package name: $CUSTOM_MANAGER_PACKAGE_NAME"
+[[ "$CUSTOM_MANAGER_PACKAGE_NAME" != "$OFFICIAL_MANAGER_PACKAGE_NAME" ]] \
+  || fail "Custom and official Manager package names must be different"
 (( ${#CUSTOM_MANAGER_PACKAGE_NAME} <= 120 )) \
   || fail "CUSTOM_MANAGER_PACKAGE_NAME cannot exceed 120 characters"
 [[ "$CUSTOM_MANAGER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,39}$ ]] \
@@ -203,6 +208,44 @@ mapfile -t BUILD_TOOLS < <(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 
 [[ "${#BUILD_TOOLS[@]}" -gt 0 ]] || fail "Android SDK build-tools apksigner was not found"
 APKSIGNER="${APKSIGNER:-${BUILD_TOOLS[-1]}}"
 [[ -x "$APKSIGNER" ]] || fail "apksigner is not executable: $APKSIGNER"
+mapfile -t AAPT_TOOLS < <(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f \
+  -name aapt -print 2>/dev/null | sort -V)
+[[ "${#AAPT_TOOLS[@]}" -gt 0 ]] || fail "Android SDK build-tools aapt was not found"
+AAPT="${AAPT_TOOLS[-1]}"
+
+OFFICIAL_APK="$BUILD_WORK/ksud/arm64-v8a.apk"
+[[ -s "$OFFICIAL_APK" ]] || fail "The official ARM64 Manager APK is missing"
+OFFICIAL_SIGNATURE_INFO="$("$APKSIGNER" verify --print-certs "$OFFICIAL_APK")" \
+  || fail "Official Manager APK signature verification failed"
+OFFICIAL_CERT_HASH="$(sed -n '/certificate SHA-256 digest:/s/.*certificate SHA-256 digest: //p' \
+  <<< "$OFFICIAL_SIGNATURE_INFO" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+[[ "$OFFICIAL_CERT_HASH" == "$OFFICIAL_MANAGER_CERT_HASH" ]] \
+  || fail "Official Manager certificate differs from the kernel's trusted SukiSU certificate"
+OFFICIAL_BADGING="$("$AAPT" dump badging "$OFFICIAL_APK")"
+OFFICIAL_APK_PACKAGE="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$OFFICIAL_BADGING" | head -n 1)"
+[[ "$OFFICIAL_APK_PACKAGE" == "$OFFICIAL_MANAGER_PACKAGE_NAME" ]] \
+  || fail "Official Manager package mismatch: expected $OFFICIAL_MANAGER_PACKAGE_NAME, got ${OFFICIAL_APK_PACKAGE:-unknown}"
+OFFICIAL_APK_VERSION_NAME="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$OFFICIAL_BADGING" | head -n 1)"
+OFFICIAL_APK_VERSION_CODE="$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" <<< "$OFFICIAL_BADGING" | head -n 1)"
+[[ "$OFFICIAL_APK_VERSION_NAME" == "$MANAGER_VERSION_NAME" \
+  && "$OFFICIAL_APK_VERSION_CODE" == "$MANAGER_VERSION_CODE" ]] \
+  || fail "Official Manager version does not match $MANAGER_RELEASE_ASSET"
+python3 - "$OFFICIAL_APK" <<'PY'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as apk:
+    native_abis = sorted({
+        name.split("/")[1]
+        for name in apk.namelist()
+        if name.startswith("lib/") and name.endswith(".so")
+    })
+if native_abis != ["arm64-v8a"]:
+    raise SystemExit(f"Official APK native ABI set mismatch: expected ['arm64-v8a'], got {native_abis}")
+PY
+OFFICIAL_OUTPUT="$OUT/3-MANAGER-OFFICIAL_${OFFICIAL_MANAGER_PACKAGE_NAME}_${MANAGER_VERSION_NAME}_${MANAGER_VERSION_CODE}-arm64-v8a.apk"
+cp -- "$OFFICIAL_APK" "$OFFICIAL_OUTPUT"
+
 SIGNATURE_INFO="$("$APKSIGNER" verify --print-certs "$OUTPUT")" \
   || fail "Custom Manager APK signature verification failed"
 ACTUAL_CERT_HASH="$(sed -n '/certificate SHA-256 digest:/s/.*certificate SHA-256 digest: //p' <<< "$SIGNATURE_INFO" \
@@ -212,10 +255,7 @@ ACTUAL_CERT_HASH="$(sed -n '/certificate SHA-256 digest:/s/.*certificate SHA-256
 [[ "$ACTUAL_CERT_HASH" == "$CUSTOM_MANAGER_CERT_HASH" ]] \
   || fail "APK signer certificate does not match the kernel certificate metadata"
 
-mapfile -t AAPT_TOOLS < <(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f \
-  -name aapt -print 2>/dev/null | sort -V)
-[[ "${#AAPT_TOOLS[@]}" -gt 0 ]] || fail "Android SDK build-tools aapt was not found"
-APK_BADGING="$("${AAPT_TOOLS[-1]}" dump badging "$OUTPUT")"
+APK_BADGING="$("$AAPT" dump badging "$OUTPUT")"
 APK_PACKAGE_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$APK_BADGING" | head -n 1)"
 [[ "$APK_PACKAGE_NAME" == "$CUSTOM_MANAGER_PACKAGE_NAME" ]] \
   || fail "APK package name mismatch: expected $CUSTOM_MANAGER_PACKAGE_NAME, got ${APK_PACKAGE_NAME:-unknown}"
@@ -241,6 +281,11 @@ PY
 
 MANAGER_INFO="$OUT/custom-manager.env"
 {
+  printf 'OFFICIAL_MANAGER_PACKAGE_NAME=%q\n' "$OFFICIAL_MANAGER_PACKAGE_NAME"
+  printf 'OFFICIAL_MANAGER_VERSION_NAME=%q\n' "$OFFICIAL_APK_VERSION_NAME"
+  printf 'OFFICIAL_MANAGER_VERSION_CODE=%q\n' "$OFFICIAL_APK_VERSION_CODE"
+  printf 'OFFICIAL_MANAGER_CERT_SIZE=%q\n' "$OFFICIAL_MANAGER_CERT_SIZE"
+  printf 'OFFICIAL_MANAGER_CERT_HASH=%q\n' "$OFFICIAL_MANAGER_CERT_HASH"
   printf 'CUSTOM_MANAGER_PACKAGE_NAME=%q\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
   printf 'CUSTOM_MANAGER_NAME=%q\n' "$CUSTOM_MANAGER_NAME"
   printf 'CUSTOM_MANAGER_VERSION_NAME=%q\n' "$APK_VERSION_NAME"
@@ -252,6 +297,11 @@ MANAGER_INFO="$OUT/custom-manager.env"
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
+    printf 'official_package_name=%s\n' "$OFFICIAL_MANAGER_PACKAGE_NAME"
+    printf 'official_version_name=%s\n' "$OFFICIAL_APK_VERSION_NAME"
+    printf 'official_version_code=%s\n' "$OFFICIAL_APK_VERSION_CODE"
+    printf 'official_cert_size=%s\n' "$OFFICIAL_MANAGER_CERT_SIZE"
+    printf 'official_cert_hash=%s\n' "$OFFICIAL_MANAGER_CERT_HASH"
     printf 'package_name=%s\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
     printf 'version_name=%s\n' "$APK_VERSION_NAME"
     printf 'version_code=%s\n' "$APK_VERSION_CODE"
@@ -263,5 +313,6 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
 fi
 
 echo "Built custom Manager APK: $OUTPUT"
+echo "Verified official Manager APK: $OFFICIAL_OUTPUT"
 echo "Package: $CUSTOM_MANAGER_PACKAGE_NAME"
 echo "Signing certificate: size=$CUSTOM_MANAGER_CERT_SIZE SHA256=$CUSTOM_MANAGER_CERT_HASH"

@@ -11,6 +11,11 @@ USE_KPM="${USE_KPM:-true}"
 USE_SUSFS="${USE_SUSFS:-true}"
 SUKISU_REF="${SUKISU_REF:-builtin}"
 SUSFS_REF="${SUSFS_REF:-14492f40993cdca3264685c8358dadfbe920626a}"
+OFFICIAL_MANAGER_PACKAGE_NAME="${OFFICIAL_MANAGER_PACKAGE_NAME:-}"
+OFFICIAL_MANAGER_VERSION_NAME="${OFFICIAL_MANAGER_VERSION_NAME:-}"
+OFFICIAL_MANAGER_VERSION_CODE="${OFFICIAL_MANAGER_VERSION_CODE:-}"
+OFFICIAL_MANAGER_CERT_SIZE="${OFFICIAL_MANAGER_CERT_SIZE:-}"
+OFFICIAL_MANAGER_CERT_HASH="${OFFICIAL_MANAGER_CERT_HASH:-}"
 CUSTOM_MANAGER_PACKAGE_NAME="${CUSTOM_MANAGER_PACKAGE_NAME:-}"
 CUSTOM_MANAGER_NAME="${CUSTOM_MANAGER_NAME:-SukiSU Nova}"
 CUSTOM_MANAGER_VERSION_NAME="${CUSTOM_MANAGER_VERSION_NAME:-}"
@@ -46,13 +51,22 @@ done
   || fail "Invalid SUSFS_REF"
 if [[ "$USE_SUKISU" == true && ( -n "$CUSTOM_MANAGER_PACKAGE_NAME" \
   || -n "$CUSTOM_MANAGER_CERT_SIZE" || -n "$CUSTOM_MANAGER_CERT_HASH" ) ]]; then
+  [[ "$OFFICIAL_MANAGER_PACKAGE_NAME" == "com.sukisu.nova" \
+    && "$OFFICIAL_MANAGER_CERT_SIZE" == "860" \
+    && "$OFFICIAL_MANAGER_CERT_HASH" == "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef" ]] \
+    || fail "Official SukiSU Manager identity is missing or does not match the pinned signer"
   [[ "$CUSTOM_MANAGER_PACKAGE_NAME" =~ ^([a-z][a-z0-9]*\.){2,}[a-z][a-z0-9]*$ ]] \
     || fail "Invalid CUSTOM_MANAGER_PACKAGE_NAME"
   (( ${#CUSTOM_MANAGER_PACKAGE_NAME} <= 120 )) \
     || fail "CUSTOM_MANAGER_PACKAGE_NAME cannot exceed 120 characters"
+  [[ "$CUSTOM_MANAGER_PACKAGE_NAME" != "$OFFICIAL_MANAGER_PACKAGE_NAME" ]] \
+    || fail "Custom and official Manager package names must be different"
   [[ "$CUSTOM_MANAGER_CERT_SIZE" =~ ^[0-9]+$ \
     && "$CUSTOM_MANAGER_CERT_HASH" =~ ^[0-9a-f]{64}$ ]] \
     || fail "Custom manager signing certificate metadata is missing or invalid"
+  [[ "$OFFICIAL_MANAGER_VERSION_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ \
+    && "$OFFICIAL_MANAGER_VERSION_CODE" =~ ^[0-9]+$ ]] \
+    || fail "Official manager version metadata is invalid or incomplete"
   if [[ -n "$CUSTOM_MANAGER_VERSION_NAME" || -n "$CUSTOM_MANAGER_VERSION_CODE" \
     || -n "$CUSTOM_MANAGER_SOURCE_COMMIT" ]]; then
     [[ "$CUSTOM_MANAGER_VERSION_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ \
@@ -97,34 +111,10 @@ if [[ "$USE_SUKISU" == true ]]; then
   rm -rf -- "$KSU_DIR/.git" "$KSU_DIR/BUILD.bazel" "$KSU_DIR/WORKSPACE"
 
   if [[ -n "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
-    python3 - "$KSU_DIR/kbuild-config/manager.mk" "$CUSTOM_MANAGER_PACKAGE_NAME" \
-      "$CUSTOM_MANAGER_CERT_SIZE" "$CUSTOM_MANAGER_CERT_HASH" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-manager_config = Path(sys.argv[1])
-package, cert_size, cert_hash = sys.argv[2:]
-if not manager_config.is_file():
-    raise SystemExit(f"Custom Manager is unsupported by this SukiSU ref: {manager_config} is missing")
-text = manager_config.read_text(encoding="utf-8")
-for key, value in {
-    "KSU_PACKAGE_NAME": package,
-    "KSU_EXPECTED_SIZE": cert_size,
-    "KSU_EXPECTED_HASH": cert_hash,
-}.items():
-    text, count = re.subn(
-        rf"^{key}\s*:=.*$",
-        f"{key} := {value}",
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if count != 1:
-        raise SystemExit(f"Cannot set {key} in {manager_config}")
-manager_config.write_text(text, encoding="utf-8")
-print(f"Custom Manager kernel identity: {package}, certificate SHA256={cert_hash}")
-PY
+    python3 scripts/ci/configure_sukisu_manager.py "$KSU_DIR" \
+      "$OFFICIAL_MANAGER_PACKAGE_NAME" "$OFFICIAL_MANAGER_CERT_SIZE" \
+      "$OFFICIAL_MANAGER_CERT_HASH" "$CUSTOM_MANAGER_PACKAGE_NAME" \
+      "$CUSTOM_MANAGER_CERT_SIZE" "$CUSTOM_MANAGER_CERT_HASH"
   fi
 
   grep -Fqx 'obj-$(CONFIG_KSU) += kernelsu/' "$COMMON_DIR/drivers/Makefile" \
@@ -397,6 +387,11 @@ PY
   printf 'SukiSU ref: %s\n' "$SUKISU_REF"
   printf 'SukiSU commit: %s\n' "$SUKISU_COMMIT"
   if [[ -n "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
+    printf 'Official manager package: %s\n' "$OFFICIAL_MANAGER_PACKAGE_NAME"
+    printf 'Official manager version name: %s\n' "$OFFICIAL_MANAGER_VERSION_NAME"
+    printf 'Official manager version code: %s\n' "$OFFICIAL_MANAGER_VERSION_CODE"
+    printf 'Official manager certificate size: %s\n' "$OFFICIAL_MANAGER_CERT_SIZE"
+    printf 'Official manager certificate SHA256: %s\n' "$OFFICIAL_MANAGER_CERT_HASH"
     printf 'Custom manager package: %s\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
     printf 'Custom manager display name: %s\n' "$CUSTOM_MANAGER_NAME"
     if [[ -n "$CUSTOM_MANAGER_VERSION_NAME" ]]; then

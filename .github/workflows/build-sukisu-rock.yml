@@ -48,11 +48,16 @@ concurrency:
 
 jobs:
   manager:
-    name: Build custom SukiSU Manager APK
+    name: Build official and custom SukiSU Manager APKs
     if: ${{ inputs.use_sukisu }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
+      official_package_name: ${{ steps.build_manager.outputs.official_package_name }}
+      official_version_name: ${{ steps.build_manager.outputs.official_version_name }}
+      official_version_code: ${{ steps.build_manager.outputs.official_version_code }}
+      official_cert_size: ${{ steps.build_manager.outputs.official_cert_size }}
+      official_cert_hash: ${{ steps.build_manager.outputs.official_cert_hash }}
       package_name: ${{ steps.build_manager.outputs.package_name }}
       version_name: ${{ steps.build_manager.outputs.version_name }}
       version_code: ${{ steps.build_manager.outputs.version_code }}
@@ -83,7 +88,7 @@ jobs:
             ndk;30.0.16248370
             cmake;3.22.1
 
-      - name: Build custom Manager APK
+      - name: Build custom Manager and verify official APK
         id: build_manager
         env:
           WORK: ${{ runner.temp }}/sukisu-manager
@@ -92,11 +97,13 @@ jobs:
           CUSTOM_MANAGER_PACKAGE_NAME: ${{ inputs.custom_manager_package_name }}
         run: bash scripts/ci/build_custom_sukisu_manager.sh
 
-      - name: Upload custom Manager APK
+      - name: Upload official and custom Manager APKs
         uses: actions/upload-artifact@v4
         with:
-          name: sukisu-custom-manager-${{ steps.build_manager.outputs.version_name }}-${{ steps.build_manager.outputs.version_code }}
-          path: out/3-MANAGER-CUSTOM_*.apk
+          name: sukisu-managers-${{ steps.build_manager.outputs.official_version_name }}-${{ steps.build_manager.outputs.official_version_code }}
+          path: |
+            out/3-MANAGER-OFFICIAL_*.apk
+            out/3-MANAGER-CUSTOM_*.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -112,6 +119,11 @@ jobs:
       USE_KPM: ${{ inputs.use_kpm }}
       USE_SUSFS: ${{ inputs.use_susfs }}
       SUSFS_REF: ${{ inputs.susfs_ref }}
+      OFFICIAL_MANAGER_PACKAGE_NAME: ${{ needs.manager.outputs.official_package_name }}
+      OFFICIAL_MANAGER_VERSION_NAME: ${{ needs.manager.outputs.official_version_name }}
+      OFFICIAL_MANAGER_VERSION_CODE: ${{ needs.manager.outputs.official_version_code }}
+      OFFICIAL_MANAGER_CERT_SIZE: ${{ needs.manager.outputs.official_cert_size }}
+      OFFICIAL_MANAGER_CERT_HASH: ${{ needs.manager.outputs.official_cert_hash }}
       CUSTOM_MANAGER_PACKAGE_NAME: ${{ needs.manager.outputs.package_name }}
       CUSTOM_MANAGER_NAME: ${{ inputs.custom_manager_name }}
       CUSTOM_MANAGER_VERSION_NAME: ${{ needs.manager.outputs.version_name }}
