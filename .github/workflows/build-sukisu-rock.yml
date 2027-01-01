@@ -54,6 +54,9 @@ jobs:
     timeout-minutes: 45
     outputs:
       package_name: ${{ steps.build_manager.outputs.package_name }}
+      version_name: ${{ steps.build_manager.outputs.version_name }}
+      version_code: ${{ steps.build_manager.outputs.version_code }}
+      source_commit: ${{ steps.build_manager.outputs.source_commit }}
       cert_size: ${{ steps.build_manager.outputs.cert_size }}
       cert_hash: ${{ steps.build_manager.outputs.cert_hash }}
     steps:
@@ -92,7 +95,7 @@ jobs:
       - name: Upload custom Manager APK
         uses: actions/upload-artifact@v4
         with:
-          name: sukisu-custom-manager
+          name: sukisu-custom-manager-${{ steps.build_manager.outputs.version_name }}-${{ steps.build_manager.outputs.version_code }}
           path: out/3-MANAGER-CUSTOM_*.apk
           if-no-files-found: error
           retention-days: 30
@@ -111,6 +114,9 @@ jobs:
       SUSFS_REF: ${{ inputs.susfs_ref }}
       CUSTOM_MANAGER_PACKAGE_NAME: ${{ needs.manager.outputs.package_name }}
       CUSTOM_MANAGER_NAME: ${{ inputs.custom_manager_name }}
+      CUSTOM_MANAGER_VERSION_NAME: ${{ needs.manager.outputs.version_name }}
+      CUSTOM_MANAGER_VERSION_CODE: ${{ needs.manager.outputs.version_code }}
+      CUSTOM_MANAGER_SOURCE_COMMIT: ${{ needs.manager.outputs.source_commit }}
       CUSTOM_MANAGER_CERT_SIZE: ${{ needs.manager.outputs.cert_size }}
       CUSTOM_MANAGER_CERT_HASH: ${{ needs.manager.outputs.cert_hash }}
     steps:

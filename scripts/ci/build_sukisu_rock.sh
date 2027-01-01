@@ -13,6 +13,9 @@ SUKISU_REF="${SUKISU_REF:-builtin}"
 SUSFS_REF="${SUSFS_REF:-14492f40993cdca3264685c8358dadfbe920626a}"
 CUSTOM_MANAGER_PACKAGE_NAME="${CUSTOM_MANAGER_PACKAGE_NAME:-}"
 CUSTOM_MANAGER_NAME="${CUSTOM_MANAGER_NAME:-SukiSU Nova}"
+CUSTOM_MANAGER_VERSION_NAME="${CUSTOM_MANAGER_VERSION_NAME:-}"
+CUSTOM_MANAGER_VERSION_CODE="${CUSTOM_MANAGER_VERSION_CODE:-}"
+CUSTOM_MANAGER_SOURCE_COMMIT="${CUSTOM_MANAGER_SOURCE_COMMIT:-}"
 CUSTOM_MANAGER_CERT_SIZE="${CUSTOM_MANAGER_CERT_SIZE:-}"
 CUSTOM_MANAGER_CERT_HASH="${CUSTOM_MANAGER_CERT_HASH:-}"
 
@@ -50,6 +53,13 @@ if [[ "$USE_SUKISU" == true && ( -n "$CUSTOM_MANAGER_PACKAGE_NAME" \
   [[ "$CUSTOM_MANAGER_CERT_SIZE" =~ ^[0-9]+$ \
     && "$CUSTOM_MANAGER_CERT_HASH" =~ ^[0-9a-f]{64}$ ]] \
     || fail "Custom manager signing certificate metadata is missing or invalid"
+  if [[ -n "$CUSTOM_MANAGER_VERSION_NAME" || -n "$CUSTOM_MANAGER_VERSION_CODE" \
+    || -n "$CUSTOM_MANAGER_SOURCE_COMMIT" ]]; then
+    [[ "$CUSTOM_MANAGER_VERSION_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ \
+      && "$CUSTOM_MANAGER_VERSION_CODE" =~ ^[0-9]+$ \
+      && "$CUSTOM_MANAGER_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+      || fail "Custom manager version/source metadata is invalid or incomplete"
+  fi
 fi
 [[ -d "$COMMON_DIR" && -x "$KLEAF_WS/tools/bazel" ]] \
   || fail "Kleaf workspace is incomplete: $KLEAF_WS"
@@ -389,6 +399,11 @@ PY
   if [[ -n "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
     printf 'Custom manager package: %s\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
     printf 'Custom manager display name: %s\n' "$CUSTOM_MANAGER_NAME"
+    if [[ -n "$CUSTOM_MANAGER_VERSION_NAME" ]]; then
+      printf 'Custom manager version name: %s\n' "$CUSTOM_MANAGER_VERSION_NAME"
+      printf 'Custom manager version code: %s\n' "$CUSTOM_MANAGER_VERSION_CODE"
+      printf 'Custom manager source commit: %s\n' "$CUSTOM_MANAGER_SOURCE_COMMIT"
+    fi
     printf 'Custom manager certificate size: %s\n' "$CUSTOM_MANAGER_CERT_SIZE"
     printf 'Custom manager certificate SHA256: %s\n' "$CUSTOM_MANAGER_CERT_HASH"
   fi

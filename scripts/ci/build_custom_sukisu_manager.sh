@@ -4,7 +4,6 @@ set -euo pipefail
 WORK="${WORK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sukisu-manager}"
 OUT="${OUT:-$PWD/out}"
 SUKISU_REPO="${SUKISU_REPO:-https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git}"
-MANAGER_REF="${MANAGER_REF:-manager-ci}"
 MANAGER_CI_API="${MANAGER_CI_API:-https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci}"
 MANAGER_CI_FALLBACK_API="${MANAGER_CI_FALLBACK_API:-https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci}"
 CUSTOM_MANAGER_PACKAGE_NAME="${CUSTOM_MANAGER_PACKAGE_NAME:-}"
@@ -22,8 +21,6 @@ done
 JAVA_VERSION="$(java -version 2>&1 | sed -n '1s/.*version "\([0-9]*\).*/\1/p')"
 [[ "$JAVA_VERSION" == 17 ]] || fail "Java 17 is required (found ${JAVA_VERSION:-unknown})"
 
-[[ "$MANAGER_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
-  || fail "Invalid MANAGER_REF"
 if [[ -z "$CUSTOM_MANAGER_PACKAGE_NAME" ]]; then
   CUSTOM_MANAGER_PACKAGE_NAME="$(python3 - <<'PY'
 import secrets
@@ -50,12 +47,6 @@ cleanup() {
 trap cleanup EXIT
 
 SOURCE="$BUILD_WORK/SukiSU"
-git clone --depth=1 --single-branch --branch "$MANAGER_REF" \
-  -- "$SUKISU_REPO" "$SOURCE"
-MANAGER="$SOURCE/manager"
-[[ -x "$MANAGER/gradlew" && -d "$MANAGER/app" ]] \
-  || fail "The selected source ref does not contain a Gradle manager project"
-
 mkdir -p "$BUILD_WORK/ksud"
 if ! curl --retry 3 --retry-delay 2 -fsSL "$MANAGER_CI_API" \
   -o "$BUILD_WORK/manager-ci-release.json"; then
@@ -65,41 +56,88 @@ if ! curl --retry 3 --retry-delay 2 -fsSL "$MANAGER_CI_API" \
   curl --retry 3 --retry-delay 2 -fsSL "$MANAGER_CI_FALLBACK_API" \
     -o "$BUILD_WORK/manager-ci-release.json"
 fi
-python3 - "$BUILD_WORK/manager-ci-release.json" "$BUILD_WORK/ksud" <<'PY'
+python3 - "$BUILD_WORK/manager-ci-release.json" "$BUILD_WORK/ksud" \
+  "$BUILD_WORK/manager-release-info.txt" <<'PY'
 import json
 import pathlib
+import re
 import sys
 import urllib.request
 import zipfile
 
-release = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-output = pathlib.Path(sys.argv[2])
-abis = {
-    "arm64-v8a": "-arm64-v8a-release.apk",
-}
-for abi, suffix in abis.items():
-    assets = [asset for asset in release.get("assets", [])
-              if asset.get("name", "").endswith(suffix)]
-    if len(assets) != 1:
-        raise SystemExit(f"manager-ci release must contain one APK for {abi}")
-    apk_path = output / f"{abi}.apk"
-    urllib.request.urlretrieve(assets[0]["browser_download_url"], apk_path)
-    with zipfile.ZipFile(apk_path) as apk:
-        candidates = [
-            item for item in apk.infolist()
-            if item.filename.startswith(f"lib/{abi}/")
-            and item.filename.endswith(".so")
-            and item.file_size >= 1_000_000
-        ]
-        if not candidates:
-            raise SystemExit(f"{assets[0]['name']} has no ksud binary for {abi}")
-        source = max(candidates, key=lambda item: item.file_size)
-        destination = output / abi / "libksud.so"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with apk.open(source) as src, destination.open("wb") as dst:
-            dst.write(src.read())
-        print(f"Extracted ksud for {abi}: {source.filename}")
+release_path, output_path, info_path = map(pathlib.Path, sys.argv[1:])
+release = json.loads(release_path.read_text(encoding="utf-8"))
+if release.get("tag_name") != "manager-ci":
+    raise SystemExit("release API did not return the manager-ci release")
+
+body = release.get("body", "")
+commit_match = re.search(r"(?m)^-\s+Commit:\s+`([0-9a-f]{40})`\s*$", body)
+branch_match = re.search(r"(?m)^-\s+Branch:\s+`([A-Za-z0-9._/-]+)`\s*$", body)
+if commit_match is None or branch_match is None:
+    raise SystemExit("manager-ci release notes are missing the source commit or branch")
+source_commit = commit_match.group(1)
+source_branch = branch_match.group(1)
+if source_branch != "main":
+    raise SystemExit(f"manager-ci release points to unexpected branch: {source_branch}")
+
+abi = "arm64-v8a"
+suffix = f"-{abi}-release.apk"
+assets = [asset for asset in release.get("assets", [])
+          if asset.get("name", "").endswith(suffix)]
+if len(assets) != 1:
+    raise SystemExit(f"manager-ci release must contain one APK for {abi}")
+asset = assets[0]
+name_match = re.fullmatch(
+    rf"SukiSU_Nova_(.+)_([0-9]+)-{re.escape(abi)}-release\.apk",
+    asset.get("name", ""),
+)
+if name_match is None:
+    raise SystemExit(f"unexpected manager-ci APK asset name: {asset.get('name')}")
+version_name, version_code = name_match.groups()
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version_name):
+    raise SystemExit(f"unsafe Manager version name in release asset: {version_name}")
+
+output_path.mkdir(parents=True, exist_ok=True)
+apk_path = output_path / f"{abi}.apk"
+urllib.request.urlretrieve(asset["browser_download_url"], apk_path)
+with zipfile.ZipFile(apk_path) as apk:
+    candidates = [
+        item for item in apk.infolist()
+        if item.filename.startswith(f"lib/{abi}/")
+        and item.filename.endswith(".so")
+        and item.file_size >= 1_000_000
+    ]
+    if not candidates:
+        raise SystemExit(f"{asset['name']} has no ksud binary for {abi}")
+    source = max(candidates, key=lambda item: item.file_size)
+    destination = output_path / abi / "libksud.so"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with apk.open(source) as src, destination.open("wb") as dst:
+        dst.write(src.read())
+    print(f"Extracted ksud for {abi}: {source.filename}")
+
+info_path.write_text(
+    f"{source_commit}\n{version_name}\n{version_code}\n{asset['name']}\n",
+    encoding="utf-8",
+)
 PY
+
+mapfile -t RELEASE_INFO < "$BUILD_WORK/manager-release-info.txt"
+[[ "${#RELEASE_INFO[@]}" == 4 ]] || fail "Invalid manager-ci release metadata"
+MANAGER_SOURCE_COMMIT="${RELEASE_INFO[0]}"
+MANAGER_VERSION_NAME="${RELEASE_INFO[1]}"
+MANAGER_VERSION_CODE="${RELEASE_INFO[2]}"
+MANAGER_RELEASE_ASSET="${RELEASE_INFO[3]}"
+echo "Manager release source: main@$MANAGER_SOURCE_COMMIT ($MANAGER_VERSION_NAME, $MANAGER_VERSION_CODE)"
+
+git clone --no-checkout --single-branch --branch main \
+  -- "$SUKISU_REPO" "$SOURCE"
+git -C "$SOURCE" checkout --quiet --detach "$MANAGER_SOURCE_COMMIT"
+[[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$MANAGER_SOURCE_COMMIT" ]] \
+  || fail "Checked-out Manager commit does not match the manager-ci release"
+MANAGER="$SOURCE/manager"
+[[ -x "$MANAGER/gradlew" && -d "$MANAGER/app" ]] \
+  || fail "The manager-ci source commit does not contain a Gradle manager project"
 
 for abi in arm64-v8a; do
   destination="$MANAGER/app/src/main/jniLibs/$abi"
@@ -177,10 +215,16 @@ ACTUAL_CERT_HASH="$(sed -n '/certificate SHA-256 digest:/s/.*certificate SHA-256
 mapfile -t AAPT_TOOLS < <(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f \
   -name aapt -print 2>/dev/null | sort -V)
 [[ "${#AAPT_TOOLS[@]}" -gt 0 ]] || fail "Android SDK build-tools aapt was not found"
-APK_PACKAGE_NAME="$("${AAPT_TOOLS[-1]}" dump badging "$OUTPUT" \
-  | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+APK_BADGING="$("${AAPT_TOOLS[-1]}" dump badging "$OUTPUT")"
+APK_PACKAGE_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$APK_BADGING" | head -n 1)"
 [[ "$APK_PACKAGE_NAME" == "$CUSTOM_MANAGER_PACKAGE_NAME" ]] \
   || fail "APK package name mismatch: expected $CUSTOM_MANAGER_PACKAGE_NAME, got ${APK_PACKAGE_NAME:-unknown}"
+APK_VERSION_NAME="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$APK_BADGING" | head -n 1)"
+APK_VERSION_CODE="$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" <<< "$APK_BADGING" | head -n 1)"
+[[ "$APK_VERSION_NAME" == "$MANAGER_VERSION_NAME" ]] \
+  || fail "APK versionName mismatch: expected $MANAGER_VERSION_NAME from $MANAGER_RELEASE_ASSET, got ${APK_VERSION_NAME:-unknown}"
+[[ "$APK_VERSION_CODE" == "$MANAGER_VERSION_CODE" ]] \
+  || fail "APK versionCode mismatch: expected $MANAGER_VERSION_CODE from $MANAGER_RELEASE_ASSET, got ${APK_VERSION_CODE:-unknown}"
 python3 - "$OUTPUT" <<'PY'
 import sys
 from zipfile import ZipFile
@@ -199,6 +243,9 @@ MANAGER_INFO="$OUT/custom-manager.env"
 {
   printf 'CUSTOM_MANAGER_PACKAGE_NAME=%q\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
   printf 'CUSTOM_MANAGER_NAME=%q\n' "$CUSTOM_MANAGER_NAME"
+  printf 'CUSTOM_MANAGER_VERSION_NAME=%q\n' "$APK_VERSION_NAME"
+  printf 'CUSTOM_MANAGER_VERSION_CODE=%q\n' "$APK_VERSION_CODE"
+  printf 'CUSTOM_MANAGER_SOURCE_COMMIT=%q\n' "$MANAGER_SOURCE_COMMIT"
   printf 'CUSTOM_MANAGER_CERT_SIZE=%q\n' "$CUSTOM_MANAGER_CERT_SIZE"
   printf 'CUSTOM_MANAGER_CERT_HASH=%q\n' "$CUSTOM_MANAGER_CERT_HASH"
 } > "$MANAGER_INFO"
@@ -206,6 +253,9 @@ MANAGER_INFO="$OUT/custom-manager.env"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
     printf 'package_name=%s\n' "$CUSTOM_MANAGER_PACKAGE_NAME"
+    printf 'version_name=%s\n' "$APK_VERSION_NAME"
+    printf 'version_code=%s\n' "$APK_VERSION_CODE"
+    printf 'source_commit=%s\n' "$MANAGER_SOURCE_COMMIT"
     printf 'cert_size=%s\n' "$CUSTOM_MANAGER_CERT_SIZE"
     printf 'cert_hash=%s\n' "$CUSTOM_MANAGER_CERT_HASH"
     printf 'apk_path=%s\n' "$OUTPUT"
