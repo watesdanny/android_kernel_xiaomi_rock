@@ -1,6 +1,44 @@
 name: Build Rock Kernel (SukiSU + KPM + SUSFS)
 
 on:
+  workflow_call:
+    inputs:
+      use_sukisu:
+        type: boolean
+        required: false
+        default: true
+      sukisu_ref:
+        type: string
+        required: false
+        default: "builtin"
+      use_kpm:
+        type: boolean
+        required: false
+        default: true
+      use_susfs:
+        type: boolean
+        required: false
+        default: true
+      susfs_ref:
+        type: string
+        required: false
+        default: "14492f40993cdca3264685c8358dadfbe920626a"
+      custom_manager_name:
+        type: string
+        required: false
+        default: "SukiSU Nova"
+      custom_manager_package_name:
+        type: string
+        required: false
+        default: ""
+      ksu_flavor:
+        type: string
+        required: false
+        default: "sukisu"
+      finasu_ref:
+        type: string
+        required: false
+        default: "v2.3.0"
   workflow_dispatch:
     inputs:
       use_sukisu:
@@ -43,13 +81,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: rock-sukisu-build-${{ github.ref }}
+  group: rock-${{ inputs.ksu_flavor || 'sukisu' }}-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   manager:
     name: Build official and custom SukiSU Manager APKs
-    if: ${{ inputs.use_sukisu }}
+    if: ${{ inputs.use_sukisu && inputs.ksu_flavor != 'finasu' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -108,14 +146,16 @@ jobs:
           retention-days: 30
 
   build:
-    name: Build Rock 6.12
+    name: Build Rock 6.12 (${{ inputs.ksu_flavor || 'sukisu' }})
     needs: manager
     if: ${{ !cancelled() && (needs.manager.result == 'success' || needs.manager.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      USE_SUKISU: ${{ inputs.use_sukisu }}
+      KSU_FLAVOR: ${{ inputs.ksu_flavor || 'sukisu' }}
+      USE_KSU: ${{ inputs.ksu_flavor == 'finasu' || inputs.use_sukisu }}
       SUKISU_REF: ${{ inputs.sukisu_ref }}
+      FINASU_REF: ${{ inputs.finasu_ref || 'v2.3.0' }}
       USE_KPM: ${{ inputs.use_kpm }}
       USE_SUSFS: ${{ inputs.use_susfs }}
       SUSFS_REF: ${{ inputs.susfs_ref }}
@@ -140,18 +180,29 @@ jobs:
 
       - name: Validate workflow inputs
         shell: bash
+        env:
+          KSU_FLAVOR: ${{ inputs.ksu_flavor || 'sukisu' }}
+          FINASU_REF: ${{ inputs.finasu_ref || 'v2.3.0' }}
+          USE_KSU: ${{ inputs.ksu_flavor == 'finasu' || inputs.use_sukisu }}
         run: |
           set -euo pipefail
-          [[ "$SUKISU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
-            || { echo "::error::sukisu_ref contains unsupported characters"; exit 1; }
+          if [[ "$KSU_FLAVOR" == finasu ]]; then
+            [[ "$FINASU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+              || { echo "::error::finasu_ref contains unsupported characters"; exit 1; }
+          else
+            [[ "$KSU_FLAVOR" == sukisu ]] \
+              || { echo "::error::ksu_flavor must be sukisu or finasu"; exit 1; }
+            [[ "$SUKISU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+              || { echo "::error::sukisu_ref contains unsupported characters"; exit 1; }
+          fi
           [[ "$SUSFS_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
             || { echo "::error::susfs_ref contains unsupported characters"; exit 1; }
-          if [[ "$USE_KPM" == true && "$USE_SUKISU" != true ]]; then
-            echo "::error::KPM requires SukiSU"
+          if [[ "$USE_KPM" == true && "$USE_KSU" != true ]]; then
+            echo "::error::KPM requires a root implementation"
             exit 1
           fi
-          if [[ "$USE_SUSFS" == true && "$USE_SUKISU" != true ]]; then
-            echo "::error::SUSFS requires SukiSU"
+          if [[ "$USE_SUSFS" == true && "$USE_KSU" != true ]]; then
+            echo "::error::SUSFS requires a root implementation"
             exit 1
           fi
 
@@ -189,10 +240,10 @@ jobs:
           path: |
             ~/.cache/bazel-disk
             ~/.cache/bazel-repo
-          key: kleaf-rock-sukisu-${{ github.sha }}-${{ github.run_id }}
+          key: kleaf-rock-${{ inputs.ksu_flavor || 'sukisu' }}-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
-            kleaf-rock-sukisu-${{ github.sha }}-
-            kleaf-rock-sukisu-
+            kleaf-rock-${{ inputs.ksu_flavor || 'sukisu' }}-${{ github.sha }}-
+            kleaf-rock-${{ inputs.ksu_flavor || 'sukisu' }}-
 
       - name: Sync Kleaf manifest and MediaTek modules
         shell: bash
@@ -263,34 +314,37 @@ jobs:
           echo "KLEAF_WS=$KLEAF_WS" >> "$GITHUB_ENV"
           df -h /
 
-      - name: Build SukiSU kernel and package outputs
+      - name: Build kernel and package outputs
         shell: bash
         env:
           OUT: ${{ github.workspace }}/out
-          WORK: ${{ runner.temp }}/sukisu-work
-        run: bash scripts/ci/build_sukisu_rock.sh
+          WORK: ${{ runner.temp }}/${{ inputs.ksu_flavor || 'sukisu' }}-work
+        run: bash scripts/ci/build_rock_kernel.sh
 
       - name: Package flashable kernel ZIP
-        if: ${{ inputs.use_sukisu }}
+        if: ${{ inputs.use_sukisu || inputs.ksu_flavor == 'finasu' }}
         shell: bash
         env:
           BASE_FLASH_ZIP_SHA256: 1033e7c401389be74ca5595b153c99691ceffdb624f3b38932207d13151fc326
           BASE_FLASH_ZIP_URL: https://github.com/Asmodeus7999/android_kernel_xiaomi_rock/releases/download/0.0.1/RUST-UndergroundKernel-KSUNext-6.12.123.zip
+          KSU_FLAVOR: ${{ inputs.ksu_flavor || 'sukisu' }}
         run: |
           set -euo pipefail
           BASE_ZIP="$RUNNER_TEMP/rock-base-flash.zip"
           curl --retry 3 --retry-delay 3 -fsSL "$BASE_FLASH_ZIP_URL" -o "$BASE_ZIP"
           printf '%s  %s\n' "$BASE_FLASH_ZIP_SHA256" "$BASE_ZIP" \
             | sha256sum --check --status
+          PACKAGE_FLAVOR="SukiSU"
+          if [[ "$KSU_FLAVOR" == finasu ]]; then PACKAGE_FLAVOR="FinaSU"; fi
           python3 scripts/ci/pack_sukisu_rock_zip.py \
-            out "$BASE_ZIP" "$RUNNER_TEMP/Rock-SukiSU-6.12.123-rock-${GITHUB_RUN_ID}.zip"
+            out "$BASE_ZIP" "$RUNNER_TEMP/Rock-${PACKAGE_FLAVOR}-6.12.123-rock-${GITHUB_RUN_ID}.zip"
 
       - name: Upload flashable kernel ZIP
-        if: ${{ success() && inputs.use_sukisu }}
+        if: ${{ success() && (inputs.use_sukisu || inputs.ksu_flavor == 'finasu') }}
         uses: actions/upload-artifact@v4
         with:
-          name: flashable-kernel-rock-${{ github.run_id }}
-          path: ${{ runner.temp }}/Rock-SukiSU-6.12.123-rock-${{ github.run_id }}.zip
+          name: ${{ inputs.ksu_flavor == 'finasu' && 'flashable-kernel-rock-finasu-' || 'flashable-kernel-rock-' }}${{ github.run_id }}
+          path: ${{ runner.temp }}/Rock-${{ inputs.ksu_flavor == 'finasu' && 'FinaSU' || 'SukiSU' }}-6.12.123-rock-${{ github.run_id }}.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -325,7 +379,7 @@ jobs:
       - name: Upload kernel build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rock-sukisu-kernel-${{ github.sha }}
+          name: ${{ inputs.ksu_flavor == 'finasu' && 'rock-finasu-kernel-' || 'rock-sukisu-kernel-' }}${{ github.sha }}
           path: |
             out/rock-sukisu-dist.tar.gz
             out/Image
@@ -336,5 +390,14 @@ jobs:
             out/rock_resolved.config
             out/build-info.txt
             out/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload FinaSU KPatch-Next module
+        if: ${{ inputs.ksu_flavor == 'finasu' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: finasu-kpn-module-${{ github.sha }}
+          path: out/kpn.zip
           if-no-files-found: error
           retention-days: 30

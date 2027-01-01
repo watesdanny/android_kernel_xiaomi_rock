@@ -1,0 +1,33 @@
+name: Build Rock Kernel (FinaSU + KPM + SUSFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      finasu_ref:
+        description: "FinaSU branch, tag, or commit"
+        type: string
+        required: true
+        default: "v2.3.0"
+      susfs_ref:
+        description: "Pinned upstream SUSFS Android 16 / 6.12 commit"
+        type: string
+        required: true
+        default: "6f9e0f806636b2fcf871426791ef820a49d52192"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build FinaSU kernel with KPM and SUSFS
+    uses: ./.github/workflows/build-sukisu-rock.yml
+    with:
+      use_sukisu: false
+      sukisu_ref: "builtin"
+      use_kpm: true
+      use_susfs: true
+      susfs_ref: ${{ inputs.susfs_ref }}
+      custom_manager_name: "SukiSU Nova"
+      custom_manager_package_name: ""
+      ksu_flavor: finasu
+      finasu_ref: ${{ inputs.finasu_ref }}
